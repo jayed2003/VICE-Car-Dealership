@@ -1,0 +1,5 @@
+* text=auto
+*.luau text eol=lf
+*.png binary
+*.zdr binary
+*.ztyp binary
