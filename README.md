@@ -40,7 +40,7 @@ It works with Jason and Lucia as they are. You need no other mods.
 5. Tequila's Native version only: do step 4 again in the `native` folder next to `tequila.exe`.
 6. Start the game.
 
-**Updating from 1.0:** do the same and let Windows replace the files. Your showroom and your cars stay.
+**Updating from an older version:** do the same and let Windows replace the files. Your showroom and your cars stay.
 
 On Vodka, turn VISE on under **Mods > VISE**. The "Native mods" switch is for other mods.
 
@@ -81,6 +81,7 @@ Open an issue. Say which runner and which VISE version you use, what you did and
 
 ## Changes
 
+- **1.0.2** Fixes another likely cause of the crash when you leave the showroom while clocked in, reported on Vodka. The mod no longer hides the showroom's own cars under the ground. It takes them away and puts the same models back after you clock out. Cars on the parking lot outside are no longer touched.
 - **1.0.1** Fixes a likely cause of crashes when the showroom loads or when you leave it, reported on Vodka. The mod no longer touches cars that the game has already removed, and it moves the showroom's cars one at a time.
 - **1.0** First release.
 

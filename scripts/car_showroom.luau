@@ -1,12 +1,12 @@
--- VICE Car Dealership 1.0.1: buy Status Auto Imports, stock it, dress for work, clock in and sell cars to walk-ins.
+-- VICE Car Dealership 1.0.2: buy Status Auto Imports, stock it, dress for work, clock in and sell cars to walk-ins.
 -- For VISE 1.2.2 or newer (1.2.5 or newer on Tequila Native) on GTA VI 1.0.2.1. Needs lib/car_showroom_*.luau, car_showroom/*.png and VISE's own scripts/lib.
 --
 --   Buy it     the "Vice City Commercial" app on your phone, or the For Sale sign at the entrance
 --   Office     through the upstairs door: a wardrobe and a computer
 --   Computer   Car Market, Floor Manager, Dealer Desk and Shipments (lib/car_showroom_laptop.luau)
---   Shift      your cars stand on the floor and customers walk in; the showroom's own cars are only
---              hidden, and are back when you clock out. You cannot switch character until then; when the
---              other one of you comes by, they dress for work and serve the customers you leave waiting
+--   Shift      your cars stand on the floor and customers walk in; the showroom's own cars are
+--              taken away, and are put out again after you clock out. Until then you cannot switch character; when
+--              the other one of you comes by, they dress for work and serve the customers you leave waiting
 --   Partner    hold right click (LT) near them: 1 puts them in charge, also while you are away; 2 sends them home
 --   Shipments  ordered at the computer: up to six cars on a double-deck truck at the docks or the airport. Drive it to
 --              the showroom, or hold right click near your partner and press 3 (lib/car_showroom_shipment.luau)
@@ -86,7 +86,7 @@ for k, v in pairs({ owned = false, cars = {}, sold = 0, profit = 0, takings = 0,
 end
 
 -- While the showroom is run: { on = you are clocked in, manager = the name of your partner in charge, or nil,
--- cars = { [spot] = { e, t, frozen } }, hidden = { [the showroom's own] = where it stood }, open = cars are
+-- cars = { [spot] = { e, t, frozen } }, taken = how many of the showroom's own were taken away, open = cars are
 -- out, next = seconds to the next customer, model = who you are, sold, profit }, and for the search: home = the building's interior, seen = cars dealt with, at, spot }
 local shift = nil
 local trip = nil -- going through the office door
@@ -105,7 +105,10 @@ local stopped, told, looked = nil, nil, nil -- the car you were already asked ab
 local drop_blip, drop_wait, gone_wait, staff_wait = nil, 0, 0, 0
 local talk = nil -- the customer you are talking to
 local jobs = {} -- cars, people and things being made, one at a time
-local clearing = {} -- cars the closed floor leaves, one a tick: { e, p = where the showroom's own stood, back = put it there }
+local clearing = {} -- cars when the floor closes: they go one a tick
+-- The showroom's own cars that were taken away: { m = model, x, y, z, h, e = the one put out again }, and wait = seconds
+-- until they are put out, once a visit.
+local stock = {}
 local me = NOBODY -- your ped, this tick
 local prompts = {} -- by name
 local things = {} -- the wardrobe and the sign: { e } or "coming"
@@ -229,6 +232,11 @@ local function make(kind, model, x, y, z, h, done)
     table.insert(jobs, { kind = kind, model = model, x = x, y = y, z = z, h = h, done = done, t = 0 })
 end
 
+-- A model's name, or already what the game calls it.
+local function key_of(model)
+    return if string.sub(model, 1, 2) == "0x" then model else vise.mm3_64(model)
+end
+
 local function step_jobs(dt)
     local j = jobs[1]
     if j == nil then
@@ -237,7 +245,7 @@ local function step_jobs(dt)
     j.t += dt
     local entity, over = nil, j.t > 25
     if j.req == nil then
-        local hash = vise.mm3_64(j.model)
+        local hash = key_of(j.model)
         if nat("STREAMING::HAS_MODEL_LOADED", "u64->b", hash) then
             j.req = (if j.kind == OBJECT then nat(j.kind, "u64,v3,b->u32", hash, j.x, j.y, j.z, false)
                 else nat(j.kind, "u64,v3,f32->u32", hash, j.x, j.y, j.z, j.h)) or 0
@@ -257,7 +265,7 @@ local function step_jobs(dt)
     if j.req ~= nil and j.req ~= 0 then
         nat("VISE::_CREATE_RELEASE", "u32->", j.req)
     end
-    nat("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", vise.mm3_64(j.model))
+    nat("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", key_of(j.model))
     if entity ~= nil then
         nat("ENTITY::SET_ENTITY_VISIBLE", "h,b->", entity, true) -- they can arrive hidden
         nat("ENTITY::SET_ENTITY_ALPHA", "h,i32,b->", entity, 255, false)
@@ -329,55 +337,11 @@ end
 
 -- The showroom's own cars ------------------------------------------------------------------------
 
--- Hides a car and sinks it under the floor: the game may put its next one on the same spot, and that
--- one could not be found behind it.
-local function put_away(e, x, y, z, on_a_spot)
-    for _, p in pairs(shift.hidden) do
-        if apart(p.x, p.y, x, y) < 1.5 then
-            return delete(e) -- one to put back there is enough
-        end
-    end
-    shift.hidden[e] = { x = x, y = y, z = z, spot = on_a_spot }
-    nat("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", e, true)
-    nat("ENTITY::SET_ENTITY_VISIBLE", "h,b->", e, false)
-    nat("ENTITY::SET_ENTITY_COLLISION", "h,b,b,b->", e, false, true, false)
-    nat("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", e, x, y, z - 20, false, false, false, 0)
-end
-
-local function put_back(e, p)
-    if alive(e) then
-        nat("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", e, p.x, p.y, p.z, false, false, false, 0)
-        nat("ENTITY::SET_ENTITY_VISIBLE", "h,b->", e, true)
-        nat("ENTITY::SET_ENTITY_COLLISION", "h,b,b,b->", e, true, true, false)
-        nat("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", e, false)
-    end
-end
-
--- Whether a car put away is still there. The game takes its cars away when the area unloads, and a native asked about
--- one that is gone can crash it, DOES_ENTITY_EXIST too; this looks through the cars there are.
-local function still_there(e, p)
-    return World.get_nearest_vehicle({ x = p.x, y = p.y, z = p.z - 20 }, 3) == e
-end
-
 -- All at once was too much for some runners: a crash on Vodka when leaving (reported 2027-01-01).
 local function step_clearing()
-    local c = table.remove(clearing, 1)
-    if c == nil then
-        return
-    elseif c.p == nil then
-        delete(c.e)
-    elseif still_there(c.e, c.p) then
-        if c.back or (not c.p.spot and Game.someones(nat, c.e)) then
-            put_back(c.e, c.p)
-        else
-            delete(c.e)
-        end
-    else
-        clearing.gone = (clearing.gone or 0) + 1
-    end
-    if clearing[1] == nil then
-        log("floor cleared, " .. (clearing.gone or 0) .. " cars were gone already")
-        clearing.gone = nil
+    local e = table.remove(clearing, 1)
+    if e ~= nil then
+        delete(e)
     end
 end
 
@@ -391,7 +355,9 @@ end
 -- entity listed takes a script handle, and the game stops when they run out.
 local GRID = { x = -628, y = 1402, step = 2.5, w = 52, h = 40 }
 
--- True when it put one away.
+-- They are deleted, never hidden or moved out of sight: cars kept frozen under the ground crash the game itself
+-- within minutes (VISE's docs/re-deep/entity-lifecycle-1.0.2.1.md, section 4), which is what 1.0.1 still did. On the
+-- lot outside nothing is touched: yours and your partner's stand there. True when it took one away.
 local function check_car(e)
     if e == nil or shift.seen[e] then
         return
@@ -404,19 +370,86 @@ local function check_car(e)
     for _, spot in ipairs(Places.spots) do
         on_a_spot = on_a_spot or apart(x, y, spot.x, spot.y) < 2.5
     end
-    if not on_a_spot and from_me({ x = x, y = y, z = z }) < 8 then
-        return -- you may be breaking into it, and would go under the ground with it: taken once you walk away
+    if not on_a_spot and ((nat("INTERIOR::GET_ROOM_KEY_FROM_ENTITY", "h->u32", e) or 0) == 0 or from_me({ x = x, y = y, z = z }) < 8) then
+        return -- on the lot, or you may be breaking into it: taken once you walk away
     end
     shift.seen[e] = true
-    if not on_a_spot and Game.someones(nat, e) then
+    if Game.someones(nat, e) then
         return log(string.format("a car of yours or your partner's stays parked at %.1f, %.1f", x, y))
     end
-    put_away(e, x, y, z, on_a_spot)
-    if not on_a_spot and (nat("INTERIOR::GET_ROOM_KEY_FROM_ENTITY", "h->u32", e) or 0) ~= 0 then
-        -- a display spot missing from car_showroom_places.luau
+    if not on_a_spot then -- a display spot missing from car_showroom_places.luau
         log(string.format("unlisted spot %.3f, %.3f, %.3f, %.3f", x, y, z, nat("ENTITY::GET_ENTITY_HEADING", "h->f32", e) or 0))
     end
+    for i, c in ipairs(stock) do
+        if apart(c.x, c.y, x, y) < 2.5 then
+            table.remove(stock, i)
+            break
+        end
+    end
+    table.insert(stock, { m = nat("ENTITY::GET_ENTITY_MODEL", "h->u64", e) or "", x = x, y = y, z = z, h = nat("ENTITY::GET_ENTITY_HEADING", "h->f32", e) or 0 })
+    delete(e)
+    shift.taken += 1
     return true
+end
+
+-- Those put out again go when you are far away, but not one that was driven off.
+local function drop_stock()
+    for _, c in ipairs(stock) do
+        local e = c.e
+        c.e = nil
+        if alive(e) then
+            local x, y = where(e)
+            if x ~= nil and apart(x, y, c.x, c.y) < 3 then
+                table.insert(clearing, e)
+            else
+                nat("ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED", "buf->", buffer.fromstring(e))
+            end
+        end
+    end
+end
+
+-- The game leaves a place empty for a long time once its car was taken (seen 2027-01-01), so with nobody at work the
+-- mod puts them out again, on each visit, where the game has none.
+local function tick_stock(dt)
+    local away = from_me(Places.inside)
+    if shift ~= nil or away > CLOSE_AT then
+        drop_stock()
+        stock.wait = SETTLE
+    elseif stock[1] == nil or away > OPEN_AT then
+        return
+    elseif stock.wait ~= nil then
+        stock.wait = if clearing[1] ~= nil or interior_at(Places.inside.x, Places.inside.y, Places.inside.z) == 0 then SETTLE else stock.wait - dt
+        if stock.wait > 0 then
+            return
+        end
+        stock.wait = nil
+        local n = 0
+        for _, c in ipairs(stock) do
+            if World.get_nearest_vehicle(c, 2) == nil then
+                n += 1
+                make("VISE::_CREATE_VEHICLE_TRACKED", c.m, c.x, c.y, c.z + 0.3, c.h, function(e)
+                    if shift ~= nil or from_me(Places.inside) > CLOSE_AT then
+                        delete(e)
+                    elseif e ~= nil then
+                        c.e = e
+                        nat("VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h,b,i32,b->b", e, true, 0, false)
+                        nat("VEHICLE::SET_VEHICLE_DIRT_LEVEL", "h,f32->", e, 0)
+                    end
+                end)
+            end
+        end
+        log(n .. " of the showroom's own cars put out again, " .. #stock - n .. " were there")
+    else -- should the game still put its own there, ours goes
+        stock.at = (stock.at or 0) % #stock + 1
+        local c = stock[stock.at]
+        if c.e ~= nil and World.get_nearest_vehicle(c, 1.5, c.e) ~= nil then
+            local x, y = where(c.e)
+            if x ~= nil and apart(x, y, c.x, c.y) < 1.5 then
+                delete(c.e)
+                c.e = nil
+            end
+        end
+    end
 end
 
 local function step_sweep()
@@ -432,12 +465,6 @@ local function step_sweep()
         s.at += 1
         if s.at == GRID.w * GRID.h then
             s.at = 0
-            for e, p in pairs(s.hidden) do -- the game may only tell later whose car it is
-                if not p.spot and from_me(p) > 4 and still_there(e, p) and Game.someones(nat, e) then -- never on top of you
-                    s.hidden[e] = nil
-                    put_back(e, p)
-                end
-            end
             if not s.open then
                 s.open = true
                 for i in ipairs(Places.spots) do
@@ -860,17 +887,10 @@ local function close_floor()
         forget(c)
     end
     for _, car in pairs(shift.cars) do
-        table.insert(clearing, { e = car.e })
+        table.insert(clearing, car.e)
     end
     shift.cars = {}
-    -- with you far away they only go: the game puts new ones out when it loads the area again
-    local n, near = 0, from_me(Places.inside) <= CLOSE_AT
-    for e, p in pairs(shift.hidden) do
-        n += 1
-        table.insert(clearing, { e = e, p = p, back = near })
-    end
-    shift.hidden = {}
-    log(n .. " of the showroom's own cars " .. (if near then "to put back" else "to let go"))
+    log(shift.taken .. " of the showroom's own cars were taken away")
 end
 
 -- A picture of our own; without it the marker is the game's plain pin.
@@ -934,7 +954,7 @@ end
 
 -- on: you clock in yourself; otherwise your partner runs the showroom without you.
 local function begin_shift(on)
-    shift = { on = on, cars = {}, hidden = {}, open = false, next = 8, model = my_model(), sold = 0, profit = 0 }
+    shift = { on = on, cars = {}, taken = 0, open = false, next = 8, model = my_model(), sold = 0, profit = 0 }
     mark_map() -- loading a save takes the map markers away: made again here
     shipment.mark()
 end
@@ -1829,7 +1849,7 @@ local function step_trip(dt)
     t.all += dt
     if t.there then
         -- the screen stays black until the floor is set up
-        local busy = #jobs > 0 or (shift ~= nil and not shift.open and not in_office())
+        local busy = #jobs > 0 or (not in_office() and (if shift ~= nil then not shift.open else stock[1] ~= nil and stock.wait ~= nil))
         if not busy or t.all > 25 then
             trip = nil
             nat("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", me, false)
@@ -2145,6 +2165,7 @@ vise.on_tick(function(dt)
     if bringing == nil and trip == nil then
         shipment.tick(dt)
     end
+    tick_stock(dt)
     if shift ~= nil then
         tick_shift(dt)
     end
@@ -2178,6 +2199,7 @@ vise.on_unload(function(reason)
     if shift ~= nil then
         end_shift()
     end
+    drop_stock()
     while clearing[1] ~= nil do
         step_clearing()
     end
@@ -2209,4 +2231,4 @@ vise.on_unload(function(reason)
     GameUI.close_all()
 end)
 
-log("version 1.0.1 ready")
+log("version 1.0.2 ready")
