@@ -1,4 +1,4 @@
--- Car Showroom: buy Status Auto Imports, stock it, dress for work, clock in and sell cars to walk-ins.
+-- VICE Car Dealership 1.0.1: buy Status Auto Imports, stock it, dress for work, clock in and sell cars to walk-ins.
 -- For VISE 1.2.2 or newer (1.2.5 or newer on Tequila Native) on GTA VI 1.0.2.1. Needs lib/car_showroom_*.luau, car_showroom/*.png and VISE's own scripts/lib.
 --
 --   Buy it     the "Vice City Commercial" app on your phone, or the For Sale sign at the entrance
@@ -32,6 +32,7 @@ local MAX_CARS = 30 -- VISE keeps at most 1,024 values for a script
 local ARRIVE_MIN, ARRIVE_MAX = 15, 35 -- seconds between customers at three stars
 local WAIT_FOR_YOU = 90 -- seconds a customer waits for you
 local OPEN_AT, CLOSE_AT = 120, 250 -- metres from the showroom: cars out, cars in
+local SETTLE = 2 -- seconds the building has been there before its cars are touched: the game is still loading them
 local OWN_NUMBER = 0x8966D371 - 2 ^ 32 -- the version it remembers for a car it keeps for you, 0 on any other seen so far
 local FADE_DOOR, FADE_CAR = 0.35, 0.8 -- seconds: the screen at the office door, and what you came in once it is stored
 local PAINT = { 0xFDB508CB, 0x96853611, 0x5A3D8325, 0x32A87BF6 } -- where a car keeps its colours
@@ -104,6 +105,7 @@ local stopped, told, looked = nil, nil, nil -- the car you were already asked ab
 local drop_blip, drop_wait, gone_wait, staff_wait = nil, 0, 0, 0
 local talk = nil -- the customer you are talking to
 local jobs = {} -- cars, people and things being made, one at a time
+local clearing = {} -- cars the closed floor leaves, one a tick: { e, p = where the showroom's own stood, back = put it there }
 local me = NOBODY -- your ped, this tick
 local prompts = {} -- by name
 local things = {} -- the wardrobe and the sign: { e } or "coming"
@@ -351,6 +353,34 @@ local function put_back(e, p)
     end
 end
 
+-- Whether a car put away is still there. The game takes its cars away when the area unloads, and a native asked about
+-- one that is gone can crash it, DOES_ENTITY_EXIST too; this looks through the cars there are.
+local function still_there(e, p)
+    return World.get_nearest_vehicle({ x = p.x, y = p.y, z = p.z - 20 }, 3) == e
+end
+
+-- All at once was too much for some runners: a crash on Vodka when leaving (reported 2027-01-01).
+local function step_clearing()
+    local c = table.remove(clearing, 1)
+    if c == nil then
+        return
+    elseif c.p == nil then
+        delete(c.e)
+    elseif still_there(c.e, c.p) then
+        if c.back or (not c.p.spot and Game.someones(nat, c.e)) then
+            put_back(c.e, c.p)
+        else
+            delete(c.e)
+        end
+    else
+        clearing.gone = (clearing.gone or 0) + 1
+    end
+    if clearing[1] == nil then
+        log("floor cleared, " .. (clearing.gone or 0) .. " cars were gone already")
+        clearing.gone = nil
+    end
+end
+
 local function interior_at(x, y, z)
     return nat("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", x, y, z + 0.5) or 0
 end
@@ -361,6 +391,7 @@ end
 -- entity listed takes a script handle, and the game stops when they run out.
 local GRID = { x = -628, y = 1402, step = 2.5, w = 52, h = 40 }
 
+-- True when it put one away.
 local function check_car(e)
     if e == nil or shift.seen[e] then
         return
@@ -385,6 +416,7 @@ local function check_car(e)
         -- a display spot missing from car_showroom_places.luau
         log(string.format("unlisted spot %.3f, %.3f, %.3f, %.3f", x, y, z, nat("ENTITY::GET_ENTITY_HEADING", "h->f32", e) or 0))
     end
+    return true
 end
 
 local function step_sweep()
@@ -395,13 +427,13 @@ local function step_sweep()
         s.seen[e] = true
     end
     for _ = 1, if s.open then 6 else 25 do
-        check_car(World.get_nearest_vehicle({ x = GRID.x + s.at % GRID.w * GRID.step,
+        local took = check_car(World.get_nearest_vehicle({ x = GRID.x + s.at % GRID.w * GRID.step,
             y = GRID.y + s.at // GRID.w * GRID.step, z = 2.7 }, 2))
         s.at += 1
         if s.at == GRID.w * GRID.h then
             s.at = 0
             for e, p in pairs(s.hidden) do -- the game may only tell later whose car it is
-                if not p.spot and alive(e) and from_me(p) > 4 and Game.someones(nat, e) then -- never on top of you
+                if not p.spot and from_me(p) > 4 and still_there(e, p) and Game.someones(nat, e) then -- never on top of you
                     s.hidden[e] = nil
                     put_back(e, p)
                 end
@@ -413,6 +445,9 @@ local function step_sweep()
                 end
                 return
             end
+        end
+        if took then
+            break -- one a tick
         end
     end
     if s.open then
@@ -805,9 +840,11 @@ local function free_helper()
 end
 
 -- The floor is only set up while you are near it: the game unloads the showroom when you are not.
-local function open_floor()
+local function open_floor(dt)
     local home = interior_at(Places.inside.x, Places.inside.y, Places.inside.z)
-    if home ~= 0 then -- not before the building itself is there
+    shift.settle = if home == 0 then SETTLE else (shift.settle or SETTLE) - dt
+    if shift.settle <= 0 then -- not before the building itself is there
+        shift.settle = nil
         shift.home, shift.seen, shift.at, shift.spot = home, {}, 0, 0
     end
 end
@@ -823,16 +860,17 @@ local function close_floor()
         forget(c)
     end
     for _, car in pairs(shift.cars) do
-        delete(car.e)
+        table.insert(clearing, { e = car.e })
     end
     shift.cars = {}
-    local n = 0
+    -- with you far away they only go: the game puts new ones out when it loads the area again
+    local n, near = 0, from_me(Places.inside) <= CLOSE_AT
     for e, p in pairs(shift.hidden) do
         n += 1
-        put_back(e, p)
+        table.insert(clearing, { e = e, p = p, back = near })
     end
     shift.hidden = {}
-    log(n .. " of the showroom's own cars put back")
+    log(n .. " of the showroom's own cars " .. (if near then "to put back" else "to let go"))
 end
 
 -- A picture of our own; without it the marker is the game's plain pin.
@@ -973,8 +1011,8 @@ local function tick_shift(dt)
         end
     end
     if not shift.open then
-        if shift.home == nil and away < OPEN_AT then
-            open_floor()
+        if shift.home == nil and away < OPEN_AT and clearing[1] == nil then
+            open_floor(dt)
         end
         return
     elseif away > CLOSE_AT then
@@ -2080,6 +2118,7 @@ vise.on_tick(function(dt)
     UI.tick(dt)
     pay_out(dt)
     step_jobs(dt)
+    step_clearing()
     shade = math.clamp(shade + (if trip ~= nil then dt else -dt) / FADE_DOOR, 0, 1)
     if trip ~= nil then
         step_trip(dt)
@@ -2139,6 +2178,9 @@ vise.on_unload(function(reason)
     if shift ~= nil then
         end_shift()
     end
+    while clearing[1] ~= nil do
+        step_clearing()
+    end
     if leaver ~= nil then
         leaver.out = nil
         let_go(leaver)
@@ -2167,4 +2209,4 @@ vise.on_unload(function(reason)
     GameUI.close_all()
 end)
 
-log("ready")
+log("version 1.0.1 ready")

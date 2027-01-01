@@ -23,11 +23,11 @@ All money goes through your bank account.
 | Runner | VISE version | Played? |
 |---|---|---|
 | Larp More Better | 1.2.2 or newer | Yes, on 0.9.1 with VISE 1.2.2 |
-| Vodka | 1.2.2 or newer | Not yet |
+| Vodka | 1.2.6 or newer | By players, see [Changes](#changes) |
 | Tequila | 1.2.2 or newer | Not yet |
 | Tequila, Native version | 1.2.5 or newer | Not yet |
 
-Older VISE versions cannot run script mods on Tequila's Native version. The switch in Tequila's launcher may still install 1.2.2, so get VISE from [its releases page](https://github.com/letilav0/VISE/releases).
+On Vodka, older VISE versions can crash or hang by themselves. On Tequila's Native version, they cannot run script mods. The switch in Tequila's launcher may still install 1.2.2, so get VISE from [its releases page](https://github.com/letilav0/VISE/releases).
 
 It works with Jason and Lucia as they are. You need no other mods.
 
@@ -39,6 +39,8 @@ It works with Jason and Lucia as they are. You need no other mods.
 4. Copy the `scripts` folder into it. Say yes if Windows asks to merge folders.
 5. Tequila's Native version only: do step 4 again in the `native` folder next to `tequila.exe`.
 6. Start the game.
+
+**Updating from 1.0:** do the same and let Windows replace the files. Your showroom and your cars stay.
 
 On Vodka, turn VISE on under **Mods > VISE**. The "Native mods" switch is for other mods.
 
@@ -76,6 +78,11 @@ Clock in, then steal a car the showroom can sell. While you drive it, a garage i
 ## If something goes wrong
 
 Open an issue. Say which runner and which VISE version you use, what you did and what happened, and attach `vise.log` from the folder with `vise_core.dll`.
+
+## Changes
+
+- **1.0.1** Fixes a likely cause of crashes when the showroom loads or when you leave it, reported on Vodka. The mod no longer touches cars that the game has already removed, and it moves the showroom's cars one at a time.
+- **1.0** First release.
 
 ## Remove
 
